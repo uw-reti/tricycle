@@ -2,15 +2,13 @@
 #define CYCLUS_TRICYCLE_FUSION_POWER_PLANT_H_
 
 #include <string>
-
 #include "cyclus.h"
 #include "boost/shared_ptr.hpp"
 #include "pyne.h"
-
 using cyclus::Material;
 
-namespace tricycle {
-
+namespace tricycle { 
+class StartupPolicy;
 /// @class FusionPowerPlant
 /// The FusionPowerPlant class inherits from the Facility class and is
 /// dynamically loaded by the Agent class when requested.
@@ -35,7 +33,9 @@ namespace tricycle {
 ///
 /// This section needs to be filled out once there is some behavior to describe.
 ///
+
 class FusionPowerPlant : public cyclus::Facility  {
+  friend class FusionPowerPlantTest;
  public:
   /// Constructor for FusionPowerPlant Class
   /// @param ctx the cyclus context for access to simulation-wide parameters
@@ -124,7 +124,7 @@ class FusionPowerPlant : public cyclus::Facility  {
   std::string fuel_incommod;
 
   #pragma cyclus var { "default":"",\
-    "doc": "Fuel commodity leaving power plant", \
+    "doc": "Fresh fuel commodity", \
     "tooltip": "Name of fuel commodity offered", \
     "uilabel": "Fuel output commodity" \
   }
@@ -249,6 +249,11 @@ class FusionPowerPlant : public cyclus::Facility  {
                          double sequestered_tritium, double blanket_feed, 
                          double blanket_excess, double helium_excess);
 
+  int StartupPolicyTrackerCount() const;
+  bool StartupPolicyFull() const;
+  bool StartupPolicyFull(const std::string& name) const;
+  void PushTritiumStorage(cyclus::Material::Ptr mat);
+  void PushBlanketFeed(cyclus::Material::Ptr mat);
 
  private:
   //Resource Buffers and Trackers:
@@ -268,6 +273,7 @@ class FusionPowerPlant : public cyclus::Facility  {
 
   cyclus::toolkit::TotalInvTracker fuel_tracker;
   cyclus::toolkit::TotalInvTracker blanket_tracker;
+  std::unique_ptr<StartupPolicy> strt_up_policy;
 
   //This is to correctly instantiate the TotalInvTracker(s)
   double fuel_limit = 1000.0;
@@ -285,8 +291,8 @@ class FusionPowerPlant : public cyclus::Facility  {
   const cyclus::Composition::Ptr tritium_comp = cyclus::Composition::CreateFromAtom(T);
 
   //Materials:
-  cyclus::Material::Ptr sequestered_tritium = cyclus::Material::CreateUntracked(0.0, tritium_comp);
-  cyclus::Material::Ptr incore_fuel = cyclus::Material::CreateUntracked(0.0, tritium_comp);
+  cyclus::Material::Ptr sequestered_tritium = cyclus::Material::Create(this,0.0, tritium_comp);
+  cyclus::Material::Ptr incore_fuel = cyclus::Material::Create(this, 0.0, tritium_comp);
 
   // Constants
   static const double burn_rate; // kg/GW-y

@@ -1,4 +1,5 @@
 #include "fusion_power_plant.h"
+#include "strt_up_policy.h"
 
 using cyclus::CompMap;
 using cyclus::Composition;
@@ -17,7 +18,8 @@ const double MW_to_GW = 1000;
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 FusionPowerPlant::FusionPowerPlant(cyclus::Context* ctx)
-    : cyclus::Facility(ctx) {
+    : cyclus::Facility(ctx),
+      strt_up_policy(std::make_unique<StartupPolicy>()) {
   fuel_tracker.Init({&tritium_storage}, fuel_limit);
   blanket_tracker.Init({&blanket_feed}, blanket_limit);
 
@@ -27,6 +29,12 @@ FusionPowerPlant::FusionPowerPlant(cyclus::Context* ctx)
   blanket_feed = ResBuf<Material>(true);
   blanket_waste = ResBuf<Material>(true);
 }
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// Must be defined here, not inline in the header, now that strt_up_policy
+// is a std::unique_ptr<StartupPolicy> to a forward-declared type --
+// StartupPolicy's complete definition (from strt_up_policy.h, included
+// above) is only visible in this .cc file.
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 std::string FusionPowerPlant::str() {
@@ -40,6 +48,11 @@ void FusionPowerPlant::EnterNotify() {
   fuel_usage_mass = (burn_rate * (fusion_power / MW_to_GW) /
                      (kDefaultTimeStepDur * 12) * context()->dt());
   blanket_turnover = blanket_size * blanket_turnover_fraction;
+
+  strt_up_policy->Register(
+      "tritium_storage", &tritium_storage,
+      (reserve_inventory + sequestered_equilibrium) * tritium_startup_fraction);
+  strt_up_policy->Register("blanket_feed", &blanket_feed, blanket_turnover);
 
   // Create the blanket material for use in the core, no idea if this works...
   blanket = Material::Create(this, 0.0, context()->GetRecipe(blanket_inrecipe));
@@ -175,15 +188,22 @@ bool FusionPowerPlant::TritiumStorageClean() {
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 bool FusionPowerPlant::ReadyToOperate() {
   // Determine tritium inventory required to operate
-  double required_storage_inventory = SequesteredTritiumGap();
   if (sequestered_tritium->quantity() < cyclus::eps_rsrc()) {
-    required_storage_inventory += reserve_inventory;
-    required_storage_inventory *= tritium_startup_fraction;
-  } else {
-    required_storage_inventory += fuel_usage_mass;
+    // Initial startup: gated by strt_up_policy on quantity, plus a purity
+    // check on tritium_storage -- strt_up_policy->full() only compares
+    // mass against threshold, so a buffer filled with the wrong commodity
+    // (enough mass, wrong composition) would otherwise satisfy it. Order
+    // matters here: full() is checked first so TritiumStorageClean() (via
+    // ResBuf::Peek()) is only called once we know tritium_storage is
+    // actually nonempty.
+    return strt_up_policy->full() && TritiumStorageClean();
   }
 
-  // check  tritium storage quantity requirement
+  // Steady-state operation: dynamic per-tick requirement, not a fixed
+  // "startup" threshold, so this stays as bespoke logic rather than
+  // going through strt_up_policy (whose thresholds are fixed once, at
+  // EnterNotify() time, and can't track this tick-by-tick requirement).
+  double required_storage_inventory = SequesteredTritiumGap() + fuel_usage_mass;
   if (tritium_storage.quantity() < required_storage_inventory ||
       !TritiumStorageClean()) {
     return false;
@@ -193,6 +213,7 @@ bool FusionPowerPlant::ReadyToOperate() {
   }
   return true;
 }
+
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 void FusionPowerPlant::LoadCore() {
@@ -232,7 +253,7 @@ void FusionPowerPlant::BreedTritium(double T_burned) {
   Material::Ptr Li6_burned = Material::CreateUntracked(
       T_created_atoms * (1 - Li7_contribution) / Li6_molar_mass, Li6);
   Material::Ptr He4_generated =
-      Material::CreateUntracked(T_created_atoms / He4_molar_mass, He4);
+      Material::Create(this, T_created_atoms / He4_molar_mass, He4);
 
   Material::Ptr consumed_Li = blanket->ExtractComp(Li7_burned->quantity(), Li7);
   consumed_Li->Absorb(blanket->ExtractComp(Li6_burned->quantity(), Li6));
@@ -286,6 +307,27 @@ void FusionPowerPlant::CycleBlanket() {
 bool FusionPowerPlant::BlanketCycleTime() {
   return ((context()->time() > 0) &&
           (context()->time() % blanket_turnover_frequency == 0));
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+int FusionPowerPlant::StartupPolicyTrackerCount() const {
+  return strt_up_policy->n_trackers();
+}
+ 
+bool FusionPowerPlant::StartupPolicyFull() const {
+  return strt_up_policy->full();
+}
+ 
+bool FusionPowerPlant::StartupPolicyFull(const std::string& name) const {
+  return strt_up_policy->full(name);
+}
+ 
+void FusionPowerPlant::PushTritiumStorage(cyclus::Material::Ptr mat) {
+  tritium_storage.Push(mat);
+}
+ 
+void FusionPowerPlant::PushBlanketFeed(cyclus::Material::Ptr mat) {
+  blanket_feed.Push(mat);
 }
 
 // WARNING! Do not change the following this function!!! This enables your
