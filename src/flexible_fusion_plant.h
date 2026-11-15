@@ -108,8 +108,42 @@ class FlexibleFusionPlant : public cyclus::Facility  {
   #pragma cyclus
 
 
-  #pragma cyclus note {"doc": "A stub facility is provided as a skeleton " \
-                              "for the design of new facility agents."}
+#pragma cyclus note { \
+"niche": "FlexibleFusionPlant", \
+"doc": \
+  "The FlexibleFusionPlant class inherits from the Facility class and is "\
+  "dynamically loaded by the Agent class when requested. "\
+  "\n\n" \
+  "Introduction: "\
+  "\n\n" \
+  "This agent is designed to function as a basic representation of a fusion "\
+  "power plant with respect to tritium flows. This version only tracks "\
+  "tritium; not lithium or He. Allows an arbitrary number of components "\
+  "where tritium may reside and migrate to and from - hence 'flexible'. "\
+  "Also allows specifying a plant failure frequency, causing the plant "\
+  "to randomly fail to operate, e.g., due to a plasma disruption. "\
+  "\n\n" \
+  "Detailed Behavior: "\
+  "\n\n" \
+  "The plant consists of several 'components' which can each contain tritium. "\
+  "During Tick, the plant decides whether to operate based on several factors. "\
+  "If the plant has not previously operated, it checks whether it has a "\
+  "sufficiently large startup_inventory. If the plant has previously operated, "\
+  "it instead checks whether it has a sufficient inventory currently in storage. "\
+  "Finally, the plant may fail during a step, depending on its failure_frequency. "\
+  "A failure probability is calculated, a random number is generated, and "\
+  "its value then determines whether the plant operates. If it fails, it "\
+  "will not operate for a specified number of timesteps. "\
+  "\n\n" \
+  "Whether or not the plant operates, the tritium in the system will be evolved. "\
+  "Operation only determines whether tritium is extracted from storage and into "\
+  "the plasma, and whether tritium is then bred in the blanket or escapes the "\
+  "plasma and into other components. If the plant does not operate, tritium "\
+  "will still leak/transfer from other components as specified, e.g., from the "\
+  "blanket into storage. "\
+  "\n\n" \
+  "Following operation, tritium in excess of the reserve is offered to be sold. "\
+}
 
   /// Set up policies and buffers:
   virtual void EnterNotify();
@@ -127,7 +161,10 @@ class FlexibleFusionPlant : public cyclus::Facility  {
   /// A verbose printer for the FlexibleFusionPlant
   virtual std::string str();
 
-  //Functions:
+
+ private:
+  
+  // Private methods
   bool ReadyToOperate();
   void OperateReactor(bool burn_tritium = true);
   void EstimateStartup();
@@ -138,8 +175,6 @@ class FlexibleFusionPlant : public cyclus::Facility  {
   // Helper for producing the tritium vector
   Eigen::VectorXd CurrentTritiumVector();
 
-
- private:
   //State Variables:
   #pragma cyclus var { \
     "doc": "Nameplate fusion power of the reactor", \
@@ -304,9 +339,12 @@ class FlexibleFusionPlant : public cyclus::Facility  {
   int buy_frequency;
 
   //Resource Buffers and Trackers:
-  cyclus::toolkit::ResBuf<cyclus::Material> tritium_storage;
+  // tritium_storage is a pointer to an element of tritium_buffers
+  // tritium_buffers is the resource buffer for tritium in all plant components
+  // tritium_excess is the tritium which can be supplied to other facilities
+  cyclus::toolkit::ResBuf<cyclus::Material>* tritium_storage = nullptr;
+  std::vector<cyclus::toolkit::ResBuf<cyclus::Material>> tritium_buffers;
   cyclus::toolkit::ResBuf<cyclus::Material> tritium_excess;
-  std::vector<cyclus::toolkit::ResBuf<cyclus::Material>> tritium_elsewhere;
 
   cyclus::toolkit::MatlBuyPolicy fuel_startup_policy;
   cyclus::toolkit::MatlBuyPolicy fuel_refill_policy;

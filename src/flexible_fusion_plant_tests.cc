@@ -28,6 +28,12 @@ static Composition::Ptr decayed_tritium() {
   return Composition::CreateFromAtom(m);
 };
 
+static Composition::Ptr lithium() {
+  cyclus::CompMap m;
+  m[30060000] = 1.0;
+  return Composition::CreateFromMass(m);
+};
+
 static std::string common_config =
     " <fusion_power>300</fusion_power>"
     " <components><val>storage</val><val>breeder</val></components>";
@@ -125,7 +131,7 @@ TEST_F(FlexibleFusionPlantTest, WrongFuelStartup) {
 
   std::string config =
       common_config +
-      " <fuel_incommod>Enriched_Lithium</fuel_incommod> "
+      " <fuel_incommod>Tritium</fuel_incommod> "
       " <reserve_inventory>1.0</reserve_inventory>"
       " <startup_inventory>6.0</startup_inventory>"
       " <TBR>1.0</TBR> ";
@@ -134,7 +140,8 @@ TEST_F(FlexibleFusionPlantTest, WrongFuelStartup) {
   cyclus::MockSim sim(cyclus::AgentSpec(":tricycle:FlexibleFusionPlant"), config,
                       simdur);
 
-  sim.AddRecipe("tritium", tritium());
+  sim.AddRecipe("lithium", lithium());
+  sim.AddSource("Enriched_Lithium").recipe("lithium").Finalize();
 
   int id = sim.Run();
 
@@ -145,6 +152,29 @@ TEST_F(FlexibleFusionPlantTest, WrongFuelStartup) {
 
   EXPECT_EQ(0, seq_trit);
 }
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+TEST_F(FlexibleFusionPlantTest, WrongFuelRecipe) {
+  // Test that the agent can identify that the fuel is not pure tritium and
+  // will throw an error.
+
+  std::string config =
+      common_config +
+      " <fuel_incommod>Enriched_Lithium</fuel_incommod> "
+      " <reserve_inventory>1.0</reserve_inventory>"
+      " <startup_inventory>6.0</startup_inventory>"
+      " <TBR>1.0</TBR> ";
+
+  int simdur = 3;
+  cyclus::MockSim sim(cyclus::AgentSpec(":tricycle:FlexibleFusionPlant"), config,
+                      simdur);
+
+  sim.AddRecipe("lithium", lithium());
+  sim.AddSource("Enriched_Lithium").recipe("lithium").Finalize();
+
+  EXPECT_THROW(int id = sim.Run(), cyclus::ValueError);
+}
+
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 TEST_F(FlexibleFusionPlantTest, OperateReactorSustainingTBR) {
@@ -266,29 +296,29 @@ TEST_F(FlexibleFusionPlantTest, EnterNotifyInvalidFill) {
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 TEST_F(FlexibleFusionPlantTest, EnterNotifySellPolicy) {
-  // Test sell policy behavior of enter notify.
-
+  // Configure a breeding plant that produces excess tritium and sells it on a
+  // dedicated output commodity.
   std::string config = common_config +
-                       " <TBR>1.30</TBR> "
-                       " <fuel_incommod>Tritium</fuel_incommod>";
+                       " <TBR>1.9</TBR>"
+                       " <startup_inventory>200.0</startup_inventory>"
+                       " <reserve_inventory>100.0</reserve_inventory>"
+                       " <transfer_from><val>breeder</val></transfer_from>"
+                       " <transfer_to><val>storage</val></transfer_to>"
+                       " <transfer_rate><val>10.0</val></transfer_rate>"
+                       " <fuel_incommod>Tritium</fuel_incommod>"
+                       " <fuel_outcommod>ExcessTritium</fuel_outcommod>";
 
-  int simdur = 10;
-  cyclus::MockSim sim(cyclus::AgentSpec(":tricycle:FlexibleFusionPlant"), config,
-                      simdur);
+  cyclus::MockSim sim = InitializeSim(config, 10);
+  sim.AddSink("ExcessTritium").Finalize();
+  sim.Run();
 
-  sim.AddRecipe("tritium", tritium());
-
-  sim.AddSource("Tritium").capacity(100).recipe("tritium").Finalize();
-  sim.AddSink("Tritium").Finalize();
-
-  int id = sim.Run();
-
+  // Check that at least one sale of ExcessTritium actually happened
   std::vector<Cond> conds;
-  conds.push_back(Cond("TritiumExcess", "==", std::string("0")));
-  QueryResult qr = sim.db().Query("FFPInventories", &conds);
-  double qr_rows = qr.rows.size();
+  conds.push_back(Cond("Commodity", "==", std::string("ExcessTritium")));
+  QueryResult qr = sim.db().Query("Transactions", &conds);
 
-  EXPECT_EQ(simdur, qr_rows);
+  EXPECT_GT(qr.rows.size(), 0);
+
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -30,9 +30,22 @@ const double tritium_eps = 1.0e-12;
 FlexibleFusionPlant::FlexibleFusionPlant(cyclus::Context* ctx)
     : cyclus::Facility(ctx) {
 
-  tritium_storage = ResBuf<Material>(true);
   tritium_excess = ResBuf<Material>(true);
 
+  // Set up minimal default components so tritium_storage and matrices are valid
+  // even when Tick()/Tock() are called without EnterNotify() (e.g., FacilityTests).
+  components = {"storage", "breeder"};
+  int N = components.size();
+  tritium_buffers = std::vector<ResBuf<Material>>(N, ResBuf<Material>(true));
+  for (int i = 0; i < N; ++i) {
+    comp_index[components[i]] = i;
+  }
+  tritium_storage = &tritium_buffers[comp_index["storage"]];
+
+  A_burn = Eigen::MatrixXd::Zero(N + 1, N + 1);
+  A_off = Eigen::MatrixXd::Zero(N + 1, N + 1);
+  EXPA_burn = Eigen::MatrixXd::Identity(N + 1, N + 1);
+  EXPA_off = Eigen::MatrixXd::Identity(N + 1, N + 1);
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -44,12 +57,6 @@ std::string FlexibleFusionPlant::str() {
 void FlexibleFusionPlant::EnterNotify() {
   cyclus::Facility::EnterNotify();
 
-  // Only used to instantiate the tracker
-  double fuel_limit = 1000.0;
-  fuel_tracker.Init({&tritium_storage}, fuel_limit);
-
-  sequestered_tritium = cyclus::Material::CreateUntracked(0.0, tritium_comp);
-  
   burn_rate = mass_tritium * fusion_power * MW_to_W/ energy_DT;
   feed_rate = burn_rate / TBE;
 
@@ -57,15 +64,25 @@ void FlexibleFusionPlant::EnterNotify() {
   
   int N = components.size();
   
-  // Size vector of intermediate buffers
-  tritium_elsewhere = std::vector<ResBuf<Material>>(N, ResBuf<Material>(true));
-
   // Build component lookup map
+  // Also wipe the map in the constructor
+  comp_index.clear();
   for (int i = 0; i < N; ++i) {
     comp_index[components[i]] = i;
   }
-
+  
   ValidateInput();
+
+  // Size vector of tritum buffers
+  tritium_buffers = std::vector<ResBuf<Material>>(N, ResBuf<Material>(true));
+
+  // Set pointer to the storage component in the buffer vector
+  tritium_storage = &tritium_buffers[comp_index["storage"]];
+  
+  // Only used to instantiate the tracker
+  double fuel_limit = 1000.0;
+  fuel_tracker.Init({tritium_storage}, fuel_limit);
+  sequestered_tritium = cyclus::Material::CreateUntracked(0.0, tritium_comp);
   
   // Create matrices
   A_burn = BuildMatrix(feed_rate);
@@ -88,7 +105,7 @@ void FlexibleFusionPlant::EnterNotify() {
       ->Record();
 
   fuel_startup_policy
-      .Init(this, &tritium_storage, std::string("Tritium Storage"),
+      .Init(this, tritium_storage, std::string("Tritium Storage"),
             &fuel_tracker, std::string("ss"),
             startup_inventory, startup_inventory)
       .Set(fuel_incommod, tritium_comp)
@@ -103,14 +120,14 @@ void FlexibleFusionPlant::EnterNotify() {
         FixedDoubleDist::Ptr(new FixedDoubleDist(1));
 
     fuel_refill_policy
-        .Init(this, &tritium_storage, std::string("Input"), &fuel_tracker,
+        .Init(this, tritium_storage, std::string("Input"), &fuel_tracker,
               buy_quantity, active_dist, dormant_dist, size_dist)
         .Set(fuel_incommod, tritium_comp);
 
   } else if (refuel_mode == "fill") {
 
     fuel_refill_policy
-        .Init(this, &tritium_storage, std::string("Input"), &fuel_tracker,
+        .Init(this, tritium_storage, std::string("Input"), &fuel_tracker,
               std::string("ss"), reserve_inventory, reserve_inventory)
         .Set(fuel_incommod, tritium_comp);
 
@@ -294,9 +311,9 @@ void FlexibleFusionPlant::EstimateStartup() {
   Eigen::MatrixXd A_off_eq  = BuildMatrix(0.0);
   
   // Setup the linear system, explicitly extracting the source component
-  int N = components.size() + 1;
+  int N = components.size();
   Eigen::MatrixXd A = availability * A_burn_eq + failure_probability * A_off_eq;
-  Eigen::VectorXd Q = A.col(N-1).head(N-1);
+  Eigen::VectorXd Q = A.col(N).head(N);
   
   int storage = comp_index["storage"];
   // Identify components with no outflow of their own (aside from decay).
@@ -324,7 +341,7 @@ void FlexibleFusionPlant::EstimateStartup() {
   // The storage is given by reserve_inventory. Hence we can solve the smaller
   // system for other components.
   // We also don't need the excluded, pure sink, equations
-  int N_red = components.size() - 1 - n_sinks;
+  int N_red = N - n_sinks;
   
   // Catch the case where nothing is moving
   if (N_red == 0) {
@@ -337,13 +354,13 @@ void FlexibleFusionPlant::EstimateStartup() {
 
   // Populate the matrix, neglecting the unnecessary equations
   int row_idx = 0;
-  for (int i = 0; i < N - 1; ++i) {
+  for (int i = 0; i < N; ++i) {
     if (excluded[i]) continue;
 
     Q_red(row_idx) = Q(i) + A(i, storage) * reserve_inventory;
 
     int col_idx = 0;
-    for (int j = 0; j < N - 1; ++j) {
+    for (int j = 0; j < N; ++j) {
       
       if (excluded[j]) continue;
 
@@ -369,8 +386,16 @@ void FlexibleFusionPlant::EstimateStartup() {
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 void FlexibleFusionPlant::Tick() {
 
+  // Ensure that the fuel composition is pure tritium
+  if (!tritium_storage->empty()) {
+    cyclus::toolkit::MatQuery mq(tritium_storage->Peek());
+    if (mq.atom_frac(tritium_id) < 1.0 - 1e-6) {
+      throw cyclus::ValueError("Fuel must have a pure tritium composition.");
+    }
+  }
+	  
   // Use this to check whether tritium is rising or falling
-  double previous = tritium_storage.quantity();
+  double previous = tritium_storage->quantity();
 
   if (ReadyToOperate()) {
     has_started = true;
@@ -389,18 +414,18 @@ void FlexibleFusionPlant::Tick() {
   // Check whether the plant hit or surpassed the reserve inventory
   // Surpassing will have occurred if the current stored tritium is greater
   // than the previous stored tritium after a step
-  double current = tritium_storage.quantity();
+  double current = tritium_storage->quantity();
   bool finished_coasting_down = current <= reserve_inventory || current > previous;
   if (has_started && finished_coasting_down) time_to_sell = true;
   
   // Otherwise, decide whether to send stored tritium to the excess.
   // Requires deciding whether the plant has passed the point at which it
   // should have reached its reserve inventory (if self-sustaining).
-  if (time_to_sell && tritium_storage.quantity() > reserve_inventory) {
+  if (time_to_sell && tritium_storage->quantity() > reserve_inventory) {
 
     // Move tritium in excess of reserve_inventory to the excess
-    double transfer_mass = std::max(tritium_storage.quantity() - reserve_inventory, 0.0);
-    cyclus::Material::Ptr mat = tritium_storage.Pop(transfer_mass);
+    double transfer_mass = std::max(tritium_storage->quantity() - reserve_inventory, 0.0);
+    cyclus::Material::Ptr mat = tritium_storage->Pop(transfer_mass);
     tritium_excess.Push(mat);
   }
 
@@ -408,20 +433,20 @@ void FlexibleFusionPlant::Tick() {
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 void FlexibleFusionPlant::Tock() {
-  RecordInventories(tritium_storage.quantity(), tritium_excess.quantity(),
+  RecordInventories(tritium_storage->quantity(), tritium_excess.quantity(),
                     SequesteredTritium());
 }
 
-void FlexibleFusionPlant::RecordInventories(double tritium_storage,
-                                         double tritium_excess,
+void FlexibleFusionPlant::RecordInventories(double stored_tritium,
+                                         double excess_tritium,
                                          double sequestered_tritium) {
   
   auto datum = context()->NewDatum("FFPInventories");
   datum
       ->AddVal("AgentId", id())
       ->AddVal("Time", context()->time())
-      ->AddVal("TritiumStorage", tritium_storage)
-      ->AddVal("TritiumExcess", tritium_excess)
+      ->AddVal("TritiumStorage", stored_tritium)
+      ->AddVal("TritiumExcess", excess_tritium)
       ->AddVal("TritiumSequestered", sequestered_tritium);
 
   // This is necessary because AddVal seems to have a problem
@@ -429,14 +454,15 @@ void FlexibleFusionPlant::RecordInventories(double tritium_storage,
   column_names_buffer.clear();
   column_names_buffer.reserve(components.size());
 
-  for (int idx = 0; idx < components.size(); idx++) {
-    std::string comp_name = components[idx];
+  for (int comp = 0; comp < components.size(); comp++) {
+
+    if (comp == comp_index["storage"]) continue;
+
+    std::string comp_name = components[comp];
     double mass = 0.0;
 
-    if (comp_name == "storage") {
-      continue;
-    } else if (!tritium_elsewhere[idx].empty()) {
-      cyclus::toolkit::MatQuery mq(tritium_elsewhere[idx].Peek());
+    if (!tritium_buffers[comp].empty()) {
+      cyclus::toolkit::MatQuery mq(tritium_buffers[comp].Peek());
       mass = mq.mass(tritium_id);
     }
 
@@ -449,15 +475,16 @@ void FlexibleFusionPlant::RecordInventories(double tritium_storage,
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// Sum up the mass of tritium stored in all components other than storage
 double FlexibleFusionPlant::SequesteredTritium() {
   double current_sequestered_tritium = 0.0;
 
   for (int i = 0; i < components.size(); i++) {
     
-    if (tritium_elsewhere[i].empty()
+    if (tritium_buffers[i].empty()
         || i == comp_index["storage"]) {continue;}
     
-    cyclus::toolkit::MatQuery mq(tritium_elsewhere[i].Peek());
+    cyclus::toolkit::MatQuery mq(tritium_buffers[i].Peek());
     current_sequestered_tritium += mq.mass(tritium_id);
   }
 
@@ -481,9 +508,9 @@ bool FlexibleFusionPlant::ReadyToOperate() {
       return false;
     }
   }
-	  
+
   // Determine tritium inventory required to operate
-  const double tritium = tritium_storage.quantity();
+  const double tritium = tritium_storage->quantity();
   if (tritium < startup_inventory && !has_started) {
     return false;
   }
@@ -507,22 +534,18 @@ bool FlexibleFusionPlant::ReadyToOperate() {
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - 
 // Builds the tritium vector for use with a matrix
 Eigen::VectorXd FlexibleFusionPlant::CurrentTritiumVector() {
-  int N = components.size() + 1;
-  int plasma = N - 1;
-  Eigen::VectorXd v(N);
+  int N = components.size();
+  Eigen::VectorXd v(N+1);
+  
   for (int i = 0; i < N; i++) {
-    // Skip the plasma - does not explicitly contain tritium
-    // Essentially assumes tritium has zero residence time in
-    // the plasma.
-    // Contains '1' to act as an inhomogeneous source
-    if (i == plasma) {
-      v(i) = 1;
-    } else if (i == comp_index["storage"]) {
-      v(i) = tritium_storage.quantity();
-    } else {
-      v(i) = tritium_elsewhere[i].quantity();
-    }
+    v(i) = tritium_buffers[i].quantity();
   }
+
+  // Add the plasma term: this is always 1. Essentially, we assume
+  // that tritium has zero residence time in the plasma. The value
+  // of 1 is used to make the plasma an inhomogeneous source.
+  v(N) = 1;
+
   return v;
 }
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -578,21 +601,10 @@ void FlexibleFusionPlant::OperateReactor(bool burn_tritium) {
 
     total_tritium += new_mass;
 
-    // Handle Storage Buffer
-    if (comp == comp_index["storage"]) {
-      if (delta < -tritium_eps) {
-        tritium_storage.Pop(-delta);
-      } else if (delta > tritium_eps) {
-        tritium_storage.Push(cyclus::Material::Create(this, delta, tritium_comp));
-      }
-    }
-    // Handle other components
-    else {
-      if (delta < -tritium_eps) {
-        tritium_elsewhere[comp].Pop(-delta);
-      } else if (delta > tritium_eps) {
-        tritium_elsewhere[comp].Push(cyclus::Material::Create(this, delta, tritium_comp));
-      }
+    if (delta < -tritium_eps) {
+      tritium_buffers[comp].Pop(-delta);
+    } else if (delta > tritium_eps) {
+      tritium_buffers[comp].Push(cyclus::Material::Create(this, delta, tritium_comp));
     }
 
   }
