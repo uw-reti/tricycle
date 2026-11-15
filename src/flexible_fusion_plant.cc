@@ -294,6 +294,25 @@ void FlexibleFusionPlant::ValidateInput() {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+void FlexibleFusionPlant::ExtractHelium(ResBuf<Material>& buf) {
+  int He3_id = pyne::nucname::id("He-3");
+  Composition::Ptr He3 = Composition::CreateFromAtom(CompMap({{He3_id, 1.0}}));
+
+  if (!buf.empty()) {
+    Material::Ptr mat = buf.Pop();
+    cyclus::toolkit::MatQuery mq(mat);
+
+    // Gets automatically deleted when out of scope
+    Material::Ptr helium = mat->ExtractComp(mq.mass(He3_id), He3);
+
+    // This guarantees we've got pure tritium and more importantly updates
+    // prev_decay_time_
+    mat->Transmute(tritium_comp);
+    buf.Push(mat);
+  }
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // Estimates the startup inventory required by the plant.
 // Does so by finding the equilibrium solution for the governing ODE system.
 // This amount to solving the linear system when dT/dt = 0
@@ -330,9 +349,9 @@ void FlexibleFusionPlant::EstimateStartup() {
   std::vector<bool> excluded(components.size(), false);
   excluded[storage] = true;
   int n_sinks = 0;
-  for (int i = 0; i < components.size(); i++) {
-    if (i != storage && outflow_rate[i] < rate_eps) {
-      excluded[i] = true;
+  for (int comp = 0; comp < components.size(); comp++) {
+    if (comp == storage || outflow_rate[comp] < rate_eps) {
+      excluded[comp] = true;
       n_sinks++;
     }
   }
@@ -354,17 +373,17 @@ void FlexibleFusionPlant::EstimateStartup() {
 
   // Populate the matrix, neglecting the unnecessary equations
   int row_idx = 0;
-  for (int i = 0; i < N; ++i) {
-    if (excluded[i]) continue;
+  for (int comp_enter = 0; comp_enter < N; ++comp_enter) {
+    if (excluded[comp_enter]) continue;
 
-    Q_red(row_idx) = Q(i) + A(i, storage) * reserve_inventory;
+    Q_red(row_idx) = Q(comp_enter) + A(comp_enter, storage) * reserve_inventory;
 
     int col_idx = 0;
-    for (int j = 0; j < N; ++j) {
+    for (int comp_exit = 0; comp_exit < N; ++comp_exit) {
       
-      if (excluded[j]) continue;
+      if (excluded[comp_exit]) continue;
 
-      A_red(row_idx, col_idx) = A(i, j);
+      A_red(row_idx, col_idx) = A(comp_enter, comp_exit);
 
       col_idx++;
     }
@@ -426,9 +445,16 @@ void FlexibleFusionPlant::Tick() {
     // Move tritium in excess of reserve_inventory to the excess
     double transfer_mass = std::max(tritium_storage->quantity() - reserve_inventory, 0.0);
     cyclus::Material::Ptr mat = tritium_storage->Pop(transfer_mass);
+
+    // Update the prev_decay_time_ of mat while guaranteeing that it has
+    // the correct composition, which it should already.
+    mat->Transmute(tritium_comp);
+
+    // Ensure that the material timestamps are correct and excess is pure T
+    tritium_excess.Decay();
+    ExtractHelium(tritium_excess);
     tritium_excess.Push(mat);
   }
-
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -552,6 +578,9 @@ Eigen::VectorXd FlexibleFusionPlant::CurrentTritiumVector() {
 void FlexibleFusionPlant::OperateReactor(bool burn_tritium) {
 
   double dt = context()->dt();
+
+  cyclus::toolkit::RecordTimeSeries<double>("FusionPower", this, 
+      burn_tritium ? fusion_power : 0.0 , "MW_fus");
   
   // Construct tritium vector and evolve it according to 
   // burn rate and transition rates.
