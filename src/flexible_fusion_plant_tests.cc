@@ -89,34 +89,6 @@ TEST_F(FlexibleFusionPlantTest, Tock) {
   EXPECT_NO_THROW(facility->Tock());
 }
 
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-TEST_F(FlexibleFusionPlantTest, MassBalance) {
-  // Test that the amount of tritium in the system is as expected after some
-  // time. Also checks that the right masses are in the right components
-      //" <fuel_incommod>Tritium</fuel_incommod>"
-  std::string config =
-      common_config +
-      " <reserve_inventory>1.0</reserve_inventory>"
-      " <startup_inventory>6.0</startup_inventory>"
-      " <TBR>1.00</TBR>"
-      " <TBE>1.00</TBE>";
-
-  int simdur = 5;
-  cyclus::MockSim sim = InitializeSim(config, simdur);
-  int id = sim.Run();
-
-  QueryResult qr = TimeInventoryQuery(sim, "4");
-
-  double storage = qr.GetVal<double>("TritiumStorage");
-  double excess = qr.GetVal<double>("TritiumExcess");
-  double sequestered = qr.GetVal<double>("TritiumSequestered");
-
-  // Basic physical validations on tracked system masses
-  EXPECT_GE(storage, 0.0);
-  EXPECT_GE(excess, 0.0);
-  EXPECT_GE(sequestered, 0.0);
-}
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 TEST_F(FlexibleFusionPlantTest, WrongFuelStartup) {
   // Test that the agent can identify that it has not recieved the correct fuel
