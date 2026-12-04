@@ -18,6 +18,10 @@ const double MW_to_GW = 1000;
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 FusionPowerPlant::FusionPowerPlant(cyclus::Context* ctx)
     : cyclus::Facility(ctx) {
+
+  sequestered_tritium = Material::Create(this, 0.0, tritium_comp);
+  incore_fuel = Material::Create(this, 0.0, tritium_comp);
+
   fuel_tracker.Init({&tritium_storage}, fuel_limit);
   blanket_tracker.Init({&blanket_feed}, blanket_limit);
 
@@ -227,12 +231,12 @@ void FusionPowerPlant::BreedTritium(double T_burned) {
   // Breed tritium
   Material::Ptr T_created = Material::Create(this, T_burned * TBR, Tritium);
   double T_created_atoms = T_created->quantity() * T_molar_mass;
-  Material::Ptr Li7_burned = Material::CreateUntracked(
+  Material::Ptr Li7_burned = Material::Create(this,
       T_created_atoms * Li7_contribution / Li7_molar_mass, Li7);
-  Material::Ptr Li6_burned = Material::CreateUntracked(
+  Material::Ptr Li6_burned = Material::Create(this,
       T_created_atoms * (1 - Li7_contribution) / Li6_molar_mass, Li6);
   Material::Ptr He4_generated =
-      Material::CreateUntracked(T_created_atoms / He4_molar_mass, He4);
+      Material::Create(this, T_created_atoms / He4_molar_mass, He4);
 
   Material::Ptr consumed_Li = blanket->ExtractComp(Li7_burned->quantity(), Li7);
   consumed_Li->Absorb(blanket->ExtractComp(Li6_burned->quantity(), Li6));
