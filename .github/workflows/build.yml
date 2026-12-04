@@ -16,6 +16,9 @@ jobs:
       - name: Checkout Tricycle
         uses: actions/checkout@v7
 
+      - name: Add Eigen3
+        run: apt install -y libeigen3-dev
+
       - name: Build Tricycle
         run: |
           python3 install.py
